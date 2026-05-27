@@ -1,0 +1,2 @@
+Options -Indexes -ExecCGI
+php_flag display_errors off

@@ -1,0 +1,36 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# PHP security hardening
+# ─────────────────────────────────────────────────────────────────────────────
+php_flag  display_errors      off
+php_flag  log_errors          on
+php_value expose_php          off
+php_flag  allow_url_include   off
+php_flag  allow_url_fopen     off
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Directory listing disabled
+# ─────────────────────────────────────────────────────────────────────────────
+Options -Indexes
+
+# ─────────────────────────────────────────────────────────────────────────────
+# URL routing
+# ─────────────────────────────────────────────────────────────────────────────
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+
+    # Block direct HTTP access to the data directory
+    RewriteRule ^_app_data_(/|$) - [F,L]
+
+    # Block dot files / directories (except .htaccess itself)
+    RewriteRule (^|/)\.(?!htaccess) - [F,L]
+
+    # Route /connection/* to the admin panel (before static-file check)
+    RewriteRule ^connection(/.*)?$ connection/index.php [L,QSA]
+
+    # Serve real files directly (e.g. favicons, robots.txt)
+    RewriteCond %{REQUEST_FILENAME} -f
+    RewriteRule ^ - [L]
+
+    # Route everything else through the redirect router
+    RewriteRule ^ index.php [L,QSA]
+</IfModule>
