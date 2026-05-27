@@ -2,11 +2,16 @@
 declare(strict_types=1);
 
 // ─── Bootstrap ────────────────────────────────────────────────────────────────
-define('APP_ROOT', dirname(__DIR__));
-define('DATA_DIR', APP_ROOT . '/_app_data_');
+// Las constantes APP_ROOT / DATA_DIR / ENV_FILE / PANEL_PATH pueden venir
+// ya definidas cuando este archivo es incluido desde index.php.
+defined('APP_ROOT')   || define('APP_ROOT',   dirname(__DIR__));
+defined('DATA_DIR')   || define('DATA_DIR',   APP_ROOT . '/_app_data_');
+defined('ENV_FILE')   || define('ENV_FILE',   DATA_DIR . '/.env');
+defined('PANEL_PATH') || define('PANEL_PATH', '/' . ltrim(env_get('PANEL_PATH') ?: 'connection', '/'));
+
 define('RATE_LIMIT_FILE', DATA_DIR . '/rate_limit.json');
-define('REDIRECTS_FILE', DATA_DIR . '/redirects.php');
-define('CONFIG_FILE', DATA_DIR . '/config.php');
+define('REDIRECTS_FILE',  DATA_DIR . '/redirects.php');
+define('CONFIG_FILE',     DATA_DIR . '/config.php');
 
 require DATA_DIR . '/auth.php';
 require DATA_DIR . '/rules.php';
@@ -19,25 +24,25 @@ header('X-Robots-Tag: noindex, nofollow');
 
 // ─── Route resolution ─────────────────────────────────────────────────────────
 $uri     = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH) ?: '/';
-$subPath = preg_replace('#^/connection#', '', $uri) ?? '';
+$subPath = preg_replace('#^' . preg_quote(PANEL_PATH, '#') . '#', '', $uri) ?? '';
 $subPath = rtrim($subPath, '/') ?: '/';
 $method  = strtoupper($_SERVER['REQUEST_METHOD'] ?? 'GET');
 
 // ─── Load config ─────────────────────────────────────────────────────────────
-$config      = require CONFIG_FILE;
-$passwordHash = (string) ($config['password_hash'] ?? '');
+$config       = require CONFIG_FILE;
+$passwordHash = env_get('PASSWORD_HASH');
 $fallbackUrl  = (string) ($config['fallback_url'] ?? 'https://example.com');
-$fallbackCode = (int)   ($config['fallback_code'] ?? 301);
+$fallbackCode = (int)    ($config['fallback_code'] ?? 301);
 
 // ─── Setup route (only when no password is configured) ────────────────────────
 if ($passwordHash === '' && $subPath !== '/setup') {
-    panel_redirect('/connection/setup');
+    panel_redirect(PANEL_PATH . '/setup');
 }
 
 // ─── Auth guard (skip for setup and login) ────────────────────────────────────
 $publicPaths = ['/', '/login', '/setup'];
 if ($passwordHash !== '' && !in_array($subPath, $publicPaths, true) && !auth_is_logged_in()) {
-    panel_redirect('/connection');
+    panel_redirect(PANEL_PATH);
 }
 
 // ─── Dispatch ────────────────────────────────────────────────────────────────
@@ -63,7 +68,7 @@ function route_setup(string $existingHash): void
 {
     if ($existingHash !== '') {
         // Already configured — nothing to do here
-        panel_redirect('/connection');
+        panel_redirect(PANEL_PATH);
     }
 
     $error = '';
@@ -81,7 +86,7 @@ function route_setup(string $existingHash): void
             $_SESSION['logged_in']     = true;
             $_SESSION['last_activity'] = time();
             $_SESSION['csrf_token']    = bin2hex(random_bytes(32));
-            panel_redirect('/connection');
+            panel_redirect(PANEL_PATH);
         }
     }
 
@@ -91,7 +96,7 @@ function route_setup(string $existingHash): void
             <h1>Create Admin Password</h1>
             <p class="auth-subtitle">Set a strong password to protect the redirect panel.</p>
             <?= $error ? '<div class="alert alert-error">' . he($error) . '</div>' : '' ?>
-            <form method="POST" action="/connection/setup">
+            <form method="POST" action="<?= PANEL_PATH ?>/setup">
                 <div class="field">
                     <label for="password">Password <span class="req">*</span></label>
                     <input type="password" id="password" name="password" minlength="10"
@@ -112,7 +117,7 @@ function route_login(string $hash): void
 {
     $password = $_POST['password'] ?? '';
     if (auth_login($password, $hash, RATE_LIMIT_FILE)) {
-        panel_redirect('/connection');
+        panel_redirect(PANEL_PATH);
     }
 
     $rateLimited = auth_is_rate_limited(RATE_LIMIT_FILE);
@@ -126,7 +131,7 @@ function route_login(string $hash): void
             <h1>Redirect Manager</h1>
             <p class="auth-subtitle">Enter your password to manage redirects.</p>
             <div class="alert alert-error"><?= he($error) ?></div>
-            <form method="POST" action="/connection">
+            <form method="POST" action="<?= PANEL_PATH ?>/login">
                 <div class="field">
                     <label for="password">Password</label>
                     <input type="password" id="password" name="password" autofocus required>
@@ -140,7 +145,7 @@ function route_login(string $hash): void
 function route_logout(): void
 {
     auth_logout();
-    panel_redirect('/connection');
+    panel_redirect(PANEL_PATH);
 }
 
 function route_dashboard(): void
@@ -159,7 +164,7 @@ function route_dashboard(): void
                 <h2>Redirect Rules</h2>
                 <p class="subtitle"><?= count($rules) ?> rule<?= count($rules) !== 1 ? 's' : '' ?> configured</p>
             </div>
-            <a href="/connection/add" class="btn btn-primary">+ Add Rule</a>
+            <a href="<?= PANEL_PATH ?>/add" class="btn btn-primary">+ Add Rule</a>
         </div>
 
         <?php if (empty($rules)): ?>
@@ -167,7 +172,7 @@ function route_dashboard(): void
                 <div class="empty-icon">🔀</div>
                 <h3>No rules yet</h3>
                 <p>Add your first redirect rule to get started.</p>
-                <a href="/connection/add" class="btn btn-primary">Add First Rule</a>
+                <a href="<?= PANEL_PATH ?>/add" class="btn btn-primary">Add First Rule</a>
             </div>
         <?php else: ?>
             <div class="card">
@@ -199,8 +204,8 @@ function route_dashboard(): void
                                 </td>
                                 <td class="col-note text-muted"><?= he($rule['note'] ?? '') ?></td>
                                 <td class="col-actions">
-                                    <a href="/connection/edit/<?= he($rule['id']) ?>" class="btn btn-sm">Edit</a>
-                                    <form method="POST" action="/connection/delete"
+                                    <a href="<?= PANEL_PATH ?>/edit/<?= he($rule['id']) ?>" class="btn btn-sm">Edit</a>
+                                    <form method="POST" action="<?= PANEL_PATH ?>/delete"
                                           onsubmit="return confirm('Delete this rule?')" class="inline">
                                         <input type="hidden" name="csrf_token" value="<?= he(auth_csrf_token()) ?>">
                                         <input type="hidden" name="id" value="<?= he($rule['id']) ?>">
@@ -224,18 +229,18 @@ function route_add_form(string $error = '', array $old = []): void
                 <h2>Add Redirect Rule</h2>
                 <p class="subtitle">Map one or more old paths to a new destination.</p>
             </div>
-            <a href="/connection" class="btn btn-ghost">← Back</a>
+            <a href="<?= PANEL_PATH ?>" class="btn btn-ghost">← Back</a>
         </div>
 
         <?= $error ? '<div class="alert alert-error">' . he($error) . '</div>' : '' ?>
 
         <div class="card card-form">
-            <form method="POST" action="/connection/add">
+            <form method="POST" action="<?= PANEL_PATH ?>/add">
                 <input type="hidden" name="csrf_token" value="<?= he(auth_csrf_token()) ?>">
                 <?= render_rule_fields($old) ?>
                 <div class="form-actions">
                     <button type="submit" class="btn btn-primary">Save Rule</button>
-                    <a href="/connection" class="btn btn-ghost">Cancel</a>
+                    <a href="<?= PANEL_PATH ?>" class="btn btn-ghost">Cancel</a>
                 </div>
             </form>
         </div>
@@ -245,7 +250,7 @@ function route_add_form(string $error = '', array $old = []): void
 function route_add_save(): void
 {
     if (!auth_verify_csrf($_POST['csrf_token'] ?? '')) {
-        panel_redirect('/connection');
+        panel_redirect(PANEL_PATH);
     }
 
     $froms = parse_paths_textarea($_POST['from'] ?? '');
@@ -260,7 +265,7 @@ function route_add_save(): void
         $rules = rules_load(REDIRECTS_FILE);
         $rules = rules_add($rules, $rule);
         rules_save($rules, REDIRECTS_FILE);
-        panel_redirect('/connection');
+        panel_redirect(PANEL_PATH);
     } catch (InvalidArgumentException $e) {
         route_add_form($e->getMessage(), $rule);
     }
@@ -273,12 +278,12 @@ function route_edit(string $subPath, string $method): void
     $rule  = array_values(array_filter($rules, fn ($r) => ($r['id'] ?? '') === $id))[0] ?? null;
 
     if ($rule === null) {
-        panel_redirect('/connection');
+        panel_redirect(PANEL_PATH);
     }
 
     if ($method === 'POST') {
         if (!auth_verify_csrf($_POST['csrf_token'] ?? '')) {
-            panel_redirect('/connection');
+            panel_redirect(PANEL_PATH);
         }
 
         $updates = [
@@ -291,7 +296,7 @@ function route_edit(string $subPath, string $method): void
         try {
             $updated = rules_update($rules, $id, $updates);
             rules_save($updated, REDIRECTS_FILE);
-            panel_redirect('/connection');
+            panel_redirect(PANEL_PATH);
         } catch (InvalidArgumentException $e) {
             render_edit_form($id, array_merge($rule, $updates), $e->getMessage());
         }
@@ -309,18 +314,18 @@ function render_edit_form(string $id, array $rule, string $error = ''): void
                 <h2>Edit Redirect Rule</h2>
                 <p class="subtitle">Update paths or destination for this rule.</p>
             </div>
-            <a href="/connection" class="btn btn-ghost">← Back</a>
+            <a href="<?= PANEL_PATH ?>" class="btn btn-ghost">← Back</a>
         </div>
 
         <?= $error ? '<div class="alert alert-error">' . he($error) . '</div>' : '' ?>
 
         <div class="card card-form">
-            <form method="POST" action="/connection/edit/<?= he($id) ?>">
+            <form method="POST" action="<?= PANEL_PATH ?>/edit/<?= he($id) ?>">
                 <input type="hidden" name="csrf_token" value="<?= he(auth_csrf_token()) ?>">
                 <?= render_rule_fields($rule) ?>
                 <div class="form-actions">
                     <button type="submit" class="btn btn-primary">Update Rule</button>
-                    <a href="/connection" class="btn btn-ghost">Cancel</a>
+                    <a href="<?= PANEL_PATH ?>" class="btn btn-ghost">Cancel</a>
                 </div>
             </form>
         </div>
@@ -330,14 +335,14 @@ function render_edit_form(string $id, array $rule, string $error = ''): void
 function route_delete(): void
 {
     if (!auth_verify_csrf($_POST['csrf_token'] ?? '')) {
-        panel_redirect('/connection');
+        panel_redirect(PANEL_PATH);
     }
 
     $id    = $_POST['id'] ?? '';
     $rules = rules_load(REDIRECTS_FILE);
     $rules = rules_delete($rules, $id);
     rules_save($rules, REDIRECTS_FILE);
-    panel_redirect('/connection');
+    panel_redirect(PANEL_PATH);
 }
 
 function route_settings_form(string $fallbackUrl, int $fallbackCode, string $error = '', string $success = ''): void
@@ -356,7 +361,7 @@ function route_settings_form(string $fallbackUrl, int $fallbackCode, string $err
         <div class="card card-form">
             <h3>Fallback Redirect</h3>
             <p class="text-muted">Where to send visitors whose URL doesn't match any rule.</p>
-            <form method="POST" action="/connection/settings">
+            <form method="POST" action="<?= PANEL_PATH ?>/settings">
                 <input type="hidden" name="csrf_token" value="<?= he(auth_csrf_token()) ?>">
                 <input type="hidden" name="action" value="fallback">
                 <div class="field">
@@ -377,7 +382,7 @@ function route_settings_form(string $fallbackUrl, int $fallbackCode, string $err
             <hr class="divider">
 
             <h3>Change Password</h3>
-            <form method="POST" action="/connection/settings">
+            <form method="POST" action="<?= PANEL_PATH ?>/settings">
                 <input type="hidden" name="csrf_token" value="<?= he(auth_csrf_token()) ?>">
                 <input type="hidden" name="action" value="password">
                 <div class="field">
@@ -402,7 +407,7 @@ function route_settings_form(string $fallbackUrl, int $fallbackCode, string $err
 function route_settings_save(): void
 {
     if (!auth_verify_csrf($_POST['csrf_token'] ?? '')) {
-        panel_redirect('/connection');
+        panel_redirect(PANEL_PATH);
     }
 
     $action = $_POST['action'] ?? '';
@@ -429,7 +434,7 @@ function route_settings_save(): void
         $new     = $_POST['new_password']     ?? '';
         $new2    = $_POST['new_password2']    ?? '';
 
-        if (!password_verify($current, $config['password_hash'])) {
+        if (!password_verify($current, env_get('PASSWORD_HASH'))) {
             route_settings_form($config['fallback_url'], $config['fallback_code'], 'Current password is incorrect.');
             return;
         }
@@ -448,7 +453,7 @@ function route_settings_save(): void
         return;
     }
 
-    panel_redirect('/connection/settings');
+    panel_redirect(PANEL_PATH . '/settings');
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -462,7 +467,7 @@ function render_login_page(): void
             <div class="auth-icon">↩️</div>
             <h1>Redirect Manager</h1>
             <p class="auth-subtitle">Enter your password to manage redirects.</p>
-            <form method="POST" action="/connection">
+            <form method="POST" action="<?= PANEL_PATH ?>/login">
                 <div class="field">
                     <label for="password">Password</label>
                     <input type="password" id="password" name="password" autofocus required>
@@ -523,9 +528,7 @@ function config_save(array $config): void
 
 function config_set_password(string $hash): void
 {
-    $config                  = require CONFIG_FILE;
-    $config['password_hash'] = $hash;
-    config_save($config);
+    env_set('PASSWORD_HASH', $hash);
 }
 
 function config_set_fallback(string $url, int $code): void
@@ -534,6 +537,56 @@ function config_set_fallback(string $url, int $code): void
     $config['fallback_url'] = $url;
     $config['fallback_code'] = $code;
     config_save($config);
+}
+
+// ─── .env helpers ─────────────────────────────────────────────────────────────
+
+/**
+ * Read a value from _app_data_/.env (simple KEY=VALUE parser).
+ * Returns empty string if the key doesn't exist or the file is missing.
+ */
+function env_get(string $key): string
+{
+    if (!file_exists(ENV_FILE)) {
+        return '';
+    }
+    foreach (file(ENV_FILE, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) as $line) {
+        $line = trim($line);
+        if ($line === '' || str_starts_with($line, '#') || !str_contains($line, '=')) {
+            continue;
+        }
+        [$k, $v] = explode('=', $line, 2);
+        if (trim($k) === $key) {
+            return trim($v);
+        }
+    }
+    return '';
+}
+
+/**
+ * Write or update a KEY=VALUE pair in _app_data_/.env.
+ */
+function env_set(string $key, string $value): void
+{
+    $lines = file_exists(ENV_FILE)
+        ? file(ENV_FILE, FILE_IGNORE_NEW_LINES)
+        : [];
+
+    $found = false;
+    foreach ($lines as &$line) {
+        if (str_starts_with(trim($line), $key . '=')) {
+            $line  = $key . '=' . $value;
+            $found = true;
+            break;
+        }
+    }
+    unset($line);
+
+    if (!$found) {
+        $lines[] = $key . '=' . $value;
+    }
+
+    file_put_contents(ENV_FILE, implode("\n", $lines) . "\n", LOCK_EX);
 }
 
 /** HTML-escape shorthand. */
@@ -824,15 +877,15 @@ function render_page(string $title, callable $content, string $layout = 'panel')
     </div>
 <?php else: ?>
     <header class="panel-header">
-        <a href="/connection" class="panel-logo">↩️ <span>Redirect</span>&nbsp;Manager</a>
+        <a href="<?= PANEL_PATH ?>" class="panel-logo">↩️ <span>Redirect</span>&nbsp;Manager</a>
         <nav class="panel-nav">
             <?php
             $currentPath = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH);
             $isSettings  = str_contains($currentPath ?? '', '/settings');
             ?>
-            <a href="/connection" class="<?= !$isSettings ? 'active' : '' ?>">Rules</a>
-            <a href="/connection/settings" class="<?= $isSettings ? 'active' : '' ?>">Settings</a>
-            <a href="/connection/logout">Sign out</a>
+            <a href="<?= PANEL_PATH ?>" class="<?= !$isSettings ? 'active' : '' ?>">Rules</a>
+            <a href="<?= PANEL_PATH ?>/settings" class="<?= $isSettings ? 'active' : '' ?>">Settings</a>
+            <a href="<?= PANEL_PATH ?>/logout">Sign out</a>
         </nav>
     </header>
     <main class="panel-main">

@@ -24,9 +24,6 @@ Options -Indexes
     # Block dot files / directories (except .htaccess itself)
     RewriteRule (^|/)\.(?!htaccess) - [F,L]
 
-    # Route /connection/* to the admin panel (before static-file check)
-    RewriteRule ^connection(/.*)?$ connection/index.php [L,QSA]
-
     # Serve real files directly (e.g. favicons, robots.txt)
     RewriteCond %{REQUEST_FILENAME} -f
     RewriteRule ^ - [L]

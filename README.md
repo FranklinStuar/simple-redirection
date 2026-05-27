@@ -9,16 +9,24 @@ Panel de administración de redirecciones 301 para la transición del dominio an
 ```
 /
 ├── .htaccess                ← Routing Apache + hardening PHP
-├── index.php                ← Router público (301 por regla o fallback)
+├── .gitignore               ← Excluye .env y archivos de runtime
+├── index.php                ← Router principal: despacha al panel o hace el 301
 ├── connection/
-│   ├── index.php            ← Panel de administración
+│   ├── index.php            ← Panel de administración (incluido por index.php)
 │   └── .htaccess
 ├── _app_data_/              ← BLOQUEADO a HTTP — solo PHP puede leerlo
 │   ├── auth.php             ← Login, sesión, CSRF, rate limiting
 │   ├── router.php           ← Lógica de matching de URLs
 │   ├── rules.php            ← CRUD + validación de reglas
-│   ├── config.php           ← ⚠️ Editar antes de subir (fallback URL + hash)
-│   └── redirects.php        ← Reglas guardadas (auto-generado por el panel)
+│   ├── config.php           ← Fallback URL y código HTTP (sin contraseña)
+│   ├── redirects.php        ← Reglas guardadas (auto-generado por el panel)
+│   ├── .env                 ← ⚠️ Secretos — NO subir al repositorio
+│   └── .env.example         ← Template del .env (sí se puede commitear)
+├── .docker/                 ← Archivos de soporte para desarrollo local
+│   ├── htaccess-dev         ← .htaccess adaptado para Docker (sin expose_php)
+│   ├── dev.ini              ← PHP con display_errors=On para depuración
+│   └── apache-vhost.conf    ← VirtualHost con AllowOverride All
+├── docker-compose.yml       ← Levanta el servidor local en el puerto 8088
 ├── docs/
 │   └── ideas/php-redirect-manager.md
 └── tests/                   ← Solo local — NO subir al servidor
@@ -34,9 +42,25 @@ Panel de administración de redirecciones 301 para la transición del dominio an
 
 ### Requisito
 
-- Docker (PHP 8.3 se descarga automáticamente la primera vez)
+- Docker (la imagen `php:8.3-apache` se descarga automáticamente la primera vez)
 
-### Correr los tests
+### Levantar el servidor completo
+
+```bash
+docker-compose up -d
+```
+
+El panel queda disponible en **http://localhost:8088/`PANEL_PATH`**  
+donde `PANEL_PATH` es el valor configurado en `_app_data_/.env` (ver más abajo).
+
+```bash
+docker-compose logs -f   # ver logs en tiempo real
+docker-compose down      # apagar
+```
+
+> El puerto 8088 está fijado en `docker-compose.yml`. Si está ocupado, cámbialo ahí.
+
+### Correr los tests (sin levantar el servidor)
 
 ```bash
 docker run --rm -v "$PWD:/app" -w /app php:8.3-cli php tests/run.php
@@ -48,39 +72,115 @@ Resultado esperado:
 Total: 40  |  Passed: 40  |  Failed: 0
 ```
 
-### Generar un hash de contraseña manualmente
-
-Si necesitas generar un hash bcrypt sin entrar al servidor:
+### Generar un hash de contraseña
 
 ```bash
 docker run --rm php:8.3-cli php -r "echo password_hash('TU_CONTRASEÑA', PASSWORD_BCRYPT) . PHP_EOL;"
 ```
 
-Pega el resultado en `_app_data_/config.php` en el campo `password_hash`.
+Pega el resultado en `_app_data_/.env` en el campo `PASSWORD_HASH`.
+
+---
+
+## Configuración — archivo `.env`
+
+Todos los secretos y la configuración variable viven en `_app_data_/.env`.  
+Este archivo **no se sube al repositorio** (está en `.gitignore`).
+
+Copia el template para empezar:
+
+```bash
+cp _app_data_/.env.example _app_data_/.env
+```
+
+### Variables disponibles
+
+```dotenv
+# Hash bcrypt de la contraseña del panel.
+# Dejar vacío → el panel pedirá crear la contraseña en el primer acceso (/PANEL_PATH/setup).
+PASSWORD_HASH=
+
+# Segmento de URL del panel de administración (sin barra inicial).
+# Cambiar por algo difícil de adivinar en producción.
+PANEL_PATH=connection
+```
+
+**Ejemplo local** (`PANEL_PATH=connecting`):
+
+```dotenv
+PASSWORD_HASH=$2y$10$...hash...
+PANEL_PATH=connecting
+```
+
+El panel quedará en `http://localhost:8088/connecting`.
+
+**Ejemplo producción** (`PANEL_PATH=admin-k7x2q`):
+
+```dotenv
+PASSWORD_HASH=$2y$10$...hash...
+PANEL_PATH=admin-k7x2q
+```
+
+El panel quedará en `https://residential.miweb.com/admin-k7x2q`.
+
+> `config.php` ya **no contiene** la contraseña. Solo guarda `fallback_url` y `fallback_code`.
+
+---
+
+## URLs del panel
+
+Todas las URLs del panel usan el valor de `PANEL_PATH`. Con `PANEL_PATH=connection`:
+
+| Función | URL |
+|---|---|
+| Acceso / Login | `https://dominio.com/connection` |
+| Crear contraseña (primer acceso) | `https://dominio.com/connection/setup` |
+| Envío del formulario de login | `POST https://dominio.com/connection/login` |
+| Dashboard (reglas) | `https://dominio.com/connection` |
+| Agregar regla | `https://dominio.com/connection/add` |
+| Editar regla | `https://dominio.com/connection/edit/{id}` |
+| Ajustes | `https://dominio.com/connection/settings` |
+| Cerrar sesión | `https://dominio.com/connection/logout` |
+
+> **Nota:** el formulario de login hace `POST` a `/PANEL_PATH/login` (no a `/PANEL_PATH` directamente).  
+> Esto evita que Apache redireccione el POST a `/PANEL_PATH/` perdiendo los datos del formulario,  
+> ya que `connection/` es un directorio físico en disco.
 
 ---
 
 ## Antes de subir al servidor
 
-### 1. Editar `_app_data_/config.php`
+### 1. Crear `_app_data_/.env` en el servidor
 
-Abre el archivo y cambia la URL de fallback al home del nuevo dominio:
+En cPanel → File Manager (o via SSH), crea el archivo `_app_data_/.env` con el contenido:
+
+```dotenv
+PASSWORD_HASH=
+PANEL_PATH=tu-ruta-secreta
+```
+
+Deja `PASSWORD_HASH` vacío para crearlo desde el navegador en el primer acceso.  
+O genera el hash localmente y pégalo:
+
+```bash
+docker run --rm php:8.3-cli php -r "echo password_hash('TU_CONTRASEÑA', PASSWORD_BCRYPT) . PHP_EOL;"
+```
+
+### 2. Editar `_app_data_/config.php`
+
+Cambia la URL de fallback al home del nuevo dominio:
 
 ```php
 return [
-    'password_hash' => '',                        // dejar vacío → usar /connection/setup
     'fallback_url'  => 'https://nuevodomain.com', // ← CAMBIAR ESTO
     'fallback_code' => 301,
 ];
 ```
 
-> Si dejas `password_hash` vacío, el panel te pedirá crear la contraseña en el primer acceso.  
-> Si prefieres ponerla antes de subir, genera el hash con el comando de arriba y pégalo aquí.
-
-### 2. Verificar que `_app_data_/` tiene permisos correctos
+### 3. Verificar permisos de `_app_data_/`
 
 En cPanel → File Manager, el directorio `_app_data_/` debe tener permisos **755**.  
-Si PHP no puede escribir (al guardar reglas), cambia a **775**.
+Si PHP no puede escribir al guardar reglas o crear el `.env`, cambia a **775**.
 
 ---
 
@@ -89,33 +189,30 @@ Si PHP no puede escribir (al guardar reglas), cambia a **775**.
 ### Pasos en orden
 
 **1. Sube los archivos** via FTP/cPanel File Manager al directorio del subdominio.  
-**Excluye la carpeta `tests/`** — no es necesaria en producción.
+**Excluye:** `tests/`, `docker-compose.yml`, `.docker/` — no son necesarios en producción.
 
-**2. Verifica que Apache puede reescribir URLs**  
-Visita cualquier URL del subdominio. Si ves un error 500, el hosting no tiene `mod_rewrite` activo. Contacta al soporte para activarlo o revisa la configuración en cPanel → Apache Handlers.
+**2. Crea `_app_data_/.env`** en el servidor (ver sección anterior).
 
-**3. Crea tu contraseña de acceso**  
-Visita: `https://residential.miweb.com/connection`
+**3. Verifica que Apache puede reescribir URLs**  
+Visita cualquier URL del subdominio. Si ves error 500, el hosting no tiene `mod_rewrite` activo.  
+Contacta al soporte para activarlo o revisa en cPanel → Apache Handlers.
 
-- Si `password_hash` está vacío en config.php, serás redirigido automáticamente a `/connection/setup`.
+**4. Crea tu contraseña de acceso**  
+Visita: `https://residential.miweb.com/TU_PANEL_PATH`
+
+- Si `PASSWORD_HASH` está vacío en `.env`, serás redirigido a `/TU_PANEL_PATH/setup`.
 - Elige una contraseña de **mínimo 10 caracteres**.
-- Al guardar, el hash queda almacenado en `_app_data_/config.php` y el panel se abre.
+- Al guardar, el hash queda almacenado en `_app_data_/.env` y el panel se abre.
 
-**4. Configura el fallback (si no lo hiciste antes de subir)**  
+**5. Configura el fallback (si no lo hiciste antes de subir)**  
 Panel → Settings → Fallback Redirect → pon la URL del nuevo dominio → Save.
 
-**5. Agrega tus reglas de redirección**  
+**6. Agrega tus reglas de redirección**  
 Panel → Add Rule → pon las rutas antiguas (una por línea) y la URL destino.
 
 ---
 
 ## Uso del panel
-
-### Acceso
-
-```
-https://residential.miweb.com/connection
-```
 
 ### Agregar una regla
 
@@ -139,11 +236,12 @@ https://residential.miweb.com/connection
 |---|---|
 | URL coincide con una regla | 301 → destino de la regla |
 | URL no coincide con ninguna regla | 301 → fallback URL (nuevo dominio) |
-| Visita a `/connection/*` | Panel de administración |
+| Visita a `/PANEL_PATH` o `/PANEL_PATH/*` | Panel de administración |
 
 ### Seguridad del panel
 
-- Contraseña hasheada con bcrypt (PHP `password_hash`)
+- Ruta del panel configurable via `PANEL_PATH` en `.env` — no expuesta en el repositorio
+- Contraseña hasheada con bcrypt almacenada en `_app_data_/.env` (fuera del repositorio)
 - Sesión expira tras **30 minutos** de inactividad
 - **5 intentos fallidos** → bloqueo de **15 minutos**
 - Protección CSRF en todas las acciones de escritura
@@ -156,19 +254,23 @@ https://residential.miweb.com/connection
 
 ### Error 500 al acceder al sitio
 
-El `.htaccess` tiene directivas PHP (`php_flag`, `php_value`). Algunos hostings no permiten estas directivas en `.htaccess` desde cuentas compartidas.
+El `.htaccess` tiene directivas PHP (`php_flag`). Algunos hostings no permiten estas directivas en `.htaccess` desde cuentas compartidas.
 
-**Solución:** Comenta o elimina las líneas `php_flag` y `php_value` en el `.htaccess` raíz:
+**Solución:** Comenta las líneas problemáticas en el `.htaccess` raíz:
 
 ```apache
 # php_flag  display_errors      off   ← comentar si da error 500
 # php_flag  log_errors          on
-# php_value expose_php          off
+# php_flag  allow_url_include   off
+# php_flag  allow_url_fopen     off
 ```
+
+> `php_value expose_php off` ya está comentado en el `.htaccess` de producción porque
+> `expose_php` es PHP_INI_SYSTEM y no puede cambiarse desde `.htaccess`.
 
 ### PHP no puede escribir en `_app_data_/`
 
-Al guardar reglas o ajustes, verás un error en pantalla o nada se guarda.
+Al guardar reglas, ajustes o crear el `.env`, nada se guarda.
 
 **Solución en cPanel → File Manager:**
 1. Clic derecho en `_app_data_/` → Change Permissions
@@ -177,7 +279,7 @@ Al guardar reglas o ajustes, verás un error en pantalla o nada se guarda.
 
 ### El panel muestra pantalla en blanco
 
-PHP tiene `display_errors off` por seguridad. Para depurar temporalmente:
+PHP tiene `display_errors off` por seguridad. Para depurar temporalmente en producción:
 
 1. Agrega al inicio de `connection/index.php`:
    ```php
@@ -186,6 +288,14 @@ PHP tiene `display_errors off` por seguridad. Para depurar temporalmente:
    ```
 2. Recarga la página, anota el error.
 3. **Quita esas líneas antes de dejar el sitio activo.**
+
+En local, los errores se muestran automáticamente gracias a `.docker/dev.ini`.
+
+### El login redirige al fallback en vez de al panel
+
+Asegúrate de que el formulario hace `POST` a `/PANEL_PATH/login` (con `/login` al final).  
+Si accedes directamente a `/PANEL_PATH` sin la barra final, Apache detecta que `connection/` es  
+un directorio y hace un 301 que convierte el POST en GET, perdiendo la contraseña.
 
 ### Las redirecciones no funcionan
 
@@ -197,7 +307,7 @@ Verifica que `.htaccess` está siendo leído:
 
 ## Cuándo eliminar el proyecto
 
-El proyecto puede eliminarse cuando Google deje de indexar las URLs del dominio antiguo. Para comprobarlo:
+El proyecto puede eliminarse cuando Google deje de indexar las URLs del dominio antiguo:
 
 ```
 site:dominio-antiguo.com
