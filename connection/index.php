@@ -15,6 +15,7 @@ define('CONFIG_FILE',     DATA_DIR . '/config.php');
 
 require DATA_DIR . '/auth.php';
 require DATA_DIR . '/rules.php';
+require DATA_DIR . '/router.php';
 
 // ─── Security headers ─────────────────────────────────────────────────────────
 header('X-Content-Type-Options: nosniff');
@@ -29,10 +30,9 @@ $subPath = rtrim($subPath, '/') ?: '/';
 $method  = strtoupper($_SERVER['REQUEST_METHOD'] ?? 'GET');
 
 // ─── Load config ─────────────────────────────────────────────────────────────
-$config       = require CONFIG_FILE;
 $passwordHash = env_get('PASSWORD_HASH');
-$fallbackUrl  = (string) ($config['fallback_url'] ?? 'https://example.com');
-$fallbackCode = (int)    ($config['fallback_code'] ?? 301);
+$fallbackUrl  = env_get('FALLBACK_URL') ?: 'https://example.com';
+$fallbackCode = in_array((int) env_get('FALLBACK_CODE'), [301, 302]) ? (int) env_get('FALLBACK_CODE') : 301;
 
 // ─── Setup route (only when no password is configured) ────────────────────────
 if ($passwordHash === '' && $subPath !== '/setup') {
@@ -55,6 +55,7 @@ match (true) {
     $subPath === '/add'   && $method === 'POST'  => route_add_save(),
     str_starts_with($subPath, '/edit/')          => route_edit($subPath, $method),
     $subPath === '/delete' && $method === 'POST' => route_delete(),
+    $subPath === '/check'  && $method === 'GET'  => route_check_redirect(),
     $subPath === '/settings' && $method === 'GET'  => route_settings_form($fallbackUrl, $fallbackCode),
     $subPath === '/settings' && $method === 'POST' => route_settings_save(),
     default                                      => route_dashboard(),
@@ -156,9 +157,11 @@ function route_dashboard(): void
         return;
     }
 
-    $rules = rules_load(REDIRECTS_FILE);
+    $rules   = rules_load(REDIRECTS_FILE);
+    $scheme  = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'https' : 'http';
+    $baseUrl = $scheme . '://' . ($_SERVER['HTTP_HOST'] ?? 'localhost');
 
-    render_page('Rules', function () use ($rules) { ?>
+    render_page('Rules', function () use ($rules, $baseUrl) { ?>
         <div class="page-header">
             <div>
                 <h2>Redirect Rules</h2>
@@ -181,6 +184,7 @@ function route_dashboard(): void
                         <tr>
                             <th>Source Path(s)</th>
                             <th>Destination</th>
+                            <th class="col-center">Code</th>
                             <th class="col-center">Pass Params</th>
                             <th>Note</th>
                             <th class="col-actions">Actions</th>
@@ -191,7 +195,9 @@ function route_dashboard(): void
                             <tr>
                                 <td class="col-paths">
                                     <?php foreach ((array) $rule['from'] as $from): ?>
-                                        <code><?= he($from) ?></code>
+                                        <a href="<?= he($baseUrl . $from) ?>" target="_blank" rel="noopener" class="path-link">
+                                            <code><?= he($from) ?></code>
+                                        </a>
                                     <?php endforeach; ?>
                                 </td>
                                 <td class="col-dest">
@@ -200,10 +206,18 @@ function route_dashboard(): void
                                     </a>
                                 </td>
                                 <td class="col-center">
+                                    <?php $rCode = (int) ($rule['code'] ?? 301); ?>
+                                    <span class="badge <?= $rCode === 302 ? 'badge-orange' : 'badge-gray' ?>"><?= $rCode ?></span>
+                                </td>
+                                <td class="col-center">
                                     <?= $rule['pass_params'] ? '<span class="badge badge-green">Yes</span>' : '<span class="badge badge-gray">No</span>' ?>
                                 </td>
                                 <td class="col-note text-muted"><?= he($rule['note'] ?? '') ?></td>
                                 <td class="col-actions">
+                                    <button class="btn btn-sm btn-test"
+                                            onclick="openTestModal(<?= he(json_encode(array_values((array) $rule['from']))) ?>, '<?= PANEL_PATH ?>')">
+                                        Test
+                                    </button>
                                     <a href="<?= PANEL_PATH ?>/edit/<?= he($rule['id']) ?>" class="btn btn-sm">Edit</a>
                                     <form method="POST" action="<?= PANEL_PATH ?>/delete"
                                           onsubmit="return confirm('Delete this rule?')" class="inline">
@@ -217,6 +231,100 @@ function route_dashboard(): void
                     </tbody>
                 </table>
             </div>
+
+            <div id="test-modal" class="modal-overlay" hidden>
+                <div class="modal">
+                    <div class="modal-header">
+                        <h3 id="modal-title">Redirect Trace</h3>
+                        <button class="modal-close" onclick="closeTestModal()">&times;</button>
+                    </div>
+                    <div class="modal-body" id="modal-body"></div>
+                    <div class="modal-footer">
+                        <a id="modal-dest-link" href="#" target="_blank" rel="noopener" class="btn btn-primary" hidden>
+                            Open destination &#8599;
+                        </a>
+                        <button class="btn btn-ghost" onclick="closeTestModal()">Close</button>
+                    </div>
+                </div>
+            </div>
+
+            <script>
+            function escHtml(str) {
+                return String(str)
+                    .replace(/&/g, '&amp;').replace(/</g, '&lt;')
+                    .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+            }
+
+            function openTestModal(paths, panelPath) {
+                const modal = document.getElementById('test-modal');
+                const body  = document.getElementById('modal-body');
+                const link  = document.getElementById('modal-dest-link');
+                const title = document.getElementById('modal-title');
+                const path  = Array.isArray(paths) ? paths[0] : paths;
+
+                title.textContent = 'Redirect Trace — ' + path;
+                link.hidden = true;
+                body.innerHTML = '<div class="modal-loading">Checking redirect…</div>';
+                modal.hidden = false;
+
+                fetch(panelPath + '/check?path=' + encodeURIComponent(path))
+                    .then(r => r.json())
+                    .then(data => {
+                        if (data.error) {
+                            body.innerHTML = '<div class="steps"><div class="step step-fail">'
+                                + '<span class="step-num">!</span>'
+                                + '<span class="step-icon">✗</span>'
+                                + '<div class="step-content"><div class="step-label">Error</div>'
+                                + '<div class="step-value">' + escHtml(data.error) + '</div>'
+                                + '</div></div></div>';
+                            return;
+                        }
+                        let html = '<div class="steps">';
+                        data.steps.forEach((step, i) => {
+                            const cls  = step.ok ? 'step-ok' : 'step-fail';
+                            const icon = step.ok ? '✓' : '✗';
+                            html += '<div class="step ' + cls + '">'
+                                  + '<span class="step-num">' + (i + 1) + '</span>'
+                                  + '<span class="step-icon">' + icon + '</span>'
+                                  + '<div class="step-content">'
+                                  + '<div class="step-label">' + escHtml(step.label) + '</div>'
+                                  + '<div class="step-value">' + escHtml(step.value) + '</div>'
+                                  + '</div></div>';
+                        });
+                        if (Array.isArray(paths) && paths.length > 1) {
+                            html += '<div class="step-note">Showing trace for first path. '
+                                  + (paths.length - 1) + ' more path(s) in this rule.</div>';
+                        }
+                        html += '</div>';
+                        body.innerHTML = html;
+
+                        if (data.destination) {
+                            link.href = data.destination;
+                            link.hidden = false;
+                        }
+                    })
+                    .catch(err => {
+                        body.innerHTML = '<div class="steps"><div class="step step-fail">'
+                            + '<span class="step-num">!</span>'
+                            + '<span class="step-icon">✗</span>'
+                            + '<div class="step-content"><div class="step-label">Network error</div>'
+                            + '<div class="step-value">' + escHtml(err.message) + '</div>'
+                            + '</div></div></div>';
+                    });
+            }
+
+            function closeTestModal() {
+                document.getElementById('test-modal').hidden = true;
+            }
+
+            document.getElementById('test-modal').addEventListener('click', function(e) {
+                if (e.target === this) closeTestModal();
+            });
+
+            document.addEventListener('keydown', function(e) {
+                if (e.key === 'Escape') closeTestModal();
+            });
+            </script>
         <?php endif; ?>
     <?php });
 }
@@ -257,9 +365,15 @@ function route_add_save(): void
     $rule  = [
         'from'        => $froms,
         'to'          => trim($_POST['to'] ?? ''),
+        'code'        => (int) ($_POST['code'] ?? 301),
         'pass_params' => isset($_POST['pass_params']),
         'note'        => $_POST['note'] ?? '',
     ];
+
+    if ($selfErr = self_redirect_error($froms, $rule['to'])) {
+        route_add_form($selfErr, $rule);
+        return;
+    }
 
     try {
         $rules = rules_load(REDIRECTS_FILE);
@@ -289,9 +403,15 @@ function route_edit(string $subPath, string $method): void
         $updates = [
             'from'        => parse_paths_textarea($_POST['from'] ?? ''),
             'to'          => trim($_POST['to'] ?? ''),
+            'code'        => (int) ($_POST['code'] ?? 301),
             'pass_params' => isset($_POST['pass_params']),
             'note'        => $_POST['note'] ?? '',
         ];
+
+        if ($selfErr = self_redirect_error($updates['from'], $updates['to'])) {
+            render_edit_form($id, array_merge($rule, $updates), $selfErr);
+            return;
+        }
 
         try {
             $updated = rules_update($rules, $id, $updates);
@@ -343,6 +463,47 @@ function route_delete(): void
     $rules = rules_delete($rules, $id);
     rules_save($rules, REDIRECTS_FILE);
     panel_redirect(PANEL_PATH);
+}
+
+function route_check_redirect(): never
+{
+    header('Content-Type: application/json');
+
+    if (!auth_is_logged_in()) {
+        http_response_code(403);
+        echo json_encode(['error' => 'Unauthorized']);
+        exit;
+    }
+
+    $path = trim($_GET['path'] ?? '');
+    if ($path === '' || !str_starts_with($path, '/')) {
+        echo json_encode(['error' => 'Invalid path — must start with /']);
+        exit;
+    }
+
+    $rules = rules_load(REDIRECTS_FILE);
+    $rule  = router_find_rule($path, $rules);
+
+    $steps   = [];
+    $steps[] = ['label' => 'Request path', 'value' => $path, 'ok' => true];
+
+    if ($rule === null) {
+        $fallbackUrl  = env_get('FALLBACK_URL') ?: 'https://example.com';
+        $fallbackCode = in_array((int) env_get('FALLBACK_CODE'), [301, 302]) ? (int) env_get('FALLBACK_CODE') : 301;
+        $steps[] = ['label' => 'No rule matched', 'value' => 'No redirect rule configured for this path', 'ok' => false];
+        $steps[] = ['label' => "HTTP {$fallbackCode} — fallback redirect", 'value' => $fallbackUrl, 'ok' => false];
+        echo json_encode(['steps' => $steps, 'ok' => false]);
+        exit;
+    }
+
+    $destination = router_build_url($rule['to'], (bool) ($rule['pass_params'] ?? false), '');
+    $note        = $rule['note'] !== '' ? "\"{$rule['note']}\"" : '(no note)';
+    $code        = (int) ($rule['code'] ?? 301);
+    $steps[] = ['label' => 'Rule matched', 'value' => $note, 'ok' => true];
+    $steps[] = ['label' => "HTTP {$code} redirect", 'value' => $destination, 'ok' => true];
+
+    echo json_encode(['steps' => $steps, 'ok' => true, 'destination' => $destination]);
+    exit;
 }
 
 function route_settings_form(string $fallbackUrl, int $fallbackCode, string $error = '', string $success = ''): void
@@ -417,39 +578,41 @@ function route_settings_save(): void
         $code = (int) ($_POST['fallback_code'] ?? 301);
 
         if (!filter_var($url, FILTER_VALIDATE_URL)) {
-            $config = require CONFIG_FILE;
-            route_settings_form($config['fallback_url'], $config['fallback_code'], 'Invalid URL.');
+            route_settings_form(
+                env_get('FALLBACK_URL') ?: 'https://example.com',
+                in_array((int) env_get('FALLBACK_CODE'), [301, 302]) ? (int) env_get('FALLBACK_CODE') : 301,
+                'Invalid URL.'
+            );
             return;
         }
 
         config_set_fallback($url, $code);
-        $config = require CONFIG_FILE;
-        route_settings_form($config['fallback_url'], $config['fallback_code'], success: 'Fallback URL updated.');
+        route_settings_form($url, $code, success: 'Fallback URL updated.');
         return;
     }
 
     if ($action === 'password') {
-        $config  = require CONFIG_FILE;
         $current = $_POST['current_password'] ?? '';
         $new     = $_POST['new_password']     ?? '';
         $new2    = $_POST['new_password2']    ?? '';
+        $curFallbackUrl  = env_get('FALLBACK_URL') ?: 'https://example.com';
+        $curFallbackCode = in_array((int) env_get('FALLBACK_CODE'), [301, 302]) ? (int) env_get('FALLBACK_CODE') : 301;
 
         if (!password_verify($current, env_get('PASSWORD_HASH'))) {
-            route_settings_form($config['fallback_url'], $config['fallback_code'], 'Current password is incorrect.');
+            route_settings_form($curFallbackUrl, $curFallbackCode, 'Current password is incorrect.');
             return;
         }
         if (strlen($new) < 10) {
-            route_settings_form($config['fallback_url'], $config['fallback_code'], 'New password must be at least 10 characters.');
+            route_settings_form($curFallbackUrl, $curFallbackCode, 'New password must be at least 10 characters.');
             return;
         }
         if ($new !== $new2) {
-            route_settings_form($config['fallback_url'], $config['fallback_code'], 'New passwords do not match.');
+            route_settings_form($curFallbackUrl, $curFallbackCode, 'New passwords do not match.');
             return;
         }
 
         config_set_password(password_hash($new, PASSWORD_BCRYPT));
-        $config = require CONFIG_FILE;
-        route_settings_form($config['fallback_url'], $config['fallback_code'], success: 'Password updated successfully.');
+        route_settings_form($curFallbackUrl, $curFallbackCode, success: 'Password updated successfully.');
         return;
     }
 
@@ -485,11 +648,36 @@ function parse_paths_textarea(string $raw): array
     return array_values(array_filter(array_map('trim', $lines)));
 }
 
+/**
+ * Return an error message if any source path resolves to the same URL as the destination.
+ * Returns empty string when there is no conflict.
+ */
+function self_redirect_error(array $froms, string $to): string
+{
+    if ($to === '') {
+        return '';
+    }
+    $scheme  = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'https' : 'http';
+    $baseUrl = $scheme . '://' . ($_SERVER['HTTP_HOST'] ?? 'localhost');
+    $toNorm  = rtrim($to, '/');
+
+    foreach ($froms as $from) {
+        if (rtrim($baseUrl . $from, '/') === $toNorm) {
+            return "The source path \"{$from}\" and the destination point to the same URL. A redirect cannot point to itself.";
+        }
+    }
+
+    return '';
+}
+
 /** Render the shared rule form fields. */
 function render_rule_fields(array $rule): string
 {
+    $scheme  = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'https' : 'http';
+    $baseUrl = rtrim($scheme . '://' . ($_SERVER['HTTP_HOST'] ?? 'localhost'), '/');
     $fromText = implode("\n", (array) ($rule['from'] ?? []));
     ob_start(); ?>
+    <div id="client-self-redirect-err" class="alert alert-error" hidden></div>
     <div class="field">
         <label for="from">Source Paths <span class="req">*</span></label>
         <textarea id="from" name="from" rows="4" required
@@ -500,6 +688,14 @@ function render_rule_fields(array $rule): string
         <label for="to">Destination URL <span class="req">*</span></label>
         <input type="url" id="to" name="to" value="<?= he($rule['to'] ?? '') ?>"
                placeholder="https://newdomain.com/new-page" required>
+    </div>
+    <div class="field">
+        <label for="code">HTTP Code</label>
+        <select id="code" name="code">
+            <option value="301" <?= (int) ($rule['code'] ?? 301) === 301 ? 'selected' : '' ?>>301 — Permanent (cached by browsers)</option>
+            <option value="302" <?= (int) ($rule['code'] ?? 301) === 302 ? 'selected' : '' ?>>302 — Temporary (not cached)</option>
+        </select>
+        <span class="field-hint">Use 302 while testing. Switch to 301 only when the destination is final.</span>
     </div>
     <div class="field field-row">
         <label class="checkbox-label">
@@ -514,16 +710,39 @@ function render_rule_fields(array $rule): string
         <input type="text" id="note" name="note" value="<?= he($rule['note'] ?? '') ?>"
                placeholder="e.g. Merged product pages into single landing" maxlength="200">
     </div>
+    <script>
+    (function () {
+        const baseUrl = <?= json_encode($baseUrl) ?>;
+        const fromTA  = document.getElementById('from');
+        const toInput = document.getElementById('to');
+        const errDiv  = document.getElementById('client-self-redirect-err');
+
+        function selfMatch() {
+            const to    = toInput.value.trim().replace(/\/+$/, '');
+            const paths = fromTA.value.split('\n').map(l => l.trim()).filter(Boolean);
+            for (const p of paths) {
+                if (baseUrl + p.replace(/\/+$/, '') === to) return p;
+            }
+            return null;
+        }
+
+        fromTA.closest('form').addEventListener('submit', function (e) {
+            const bad = selfMatch();
+            if (bad) {
+                e.preventDefault();
+                errDiv.textContent = 'The source path "' + bad + '" and the destination point to the same URL. A redirect cannot point to itself.';
+                errDiv.hidden = false;
+                errDiv.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+            } else {
+                errDiv.hidden = true;
+            }
+        });
+
+        [fromTA, toInput].forEach(el => el.addEventListener('input', () => { errDiv.hidden = true; }));
+    })();
+    </script>
     <?php
     return ob_get_clean();
-}
-
-/** Persist config changes (atomic rewrite). */
-function config_save(array $config): void
-{
-    $export  = var_export($config, true);
-    $content = "<?php\n// Auto-generated by redirect manager.\nreturn {$export};\n";
-    file_put_contents(CONFIG_FILE, $content, LOCK_EX);
 }
 
 function config_set_password(string $hash): void
@@ -533,10 +752,8 @@ function config_set_password(string $hash): void
 
 function config_set_fallback(string $url, int $code): void
 {
-    $config                 = require CONFIG_FILE;
-    $config['fallback_url'] = $url;
-    $config['fallback_code'] = $code;
-    config_save($config);
+    env_set('FALLBACK_URL', $url);
+    env_set('FALLBACK_CODE', (string) $code);
 }
 
 // ─── .env helpers ─────────────────────────────────────────────────────────────
@@ -620,6 +837,7 @@ function render_page(string $title, callable $content, string $layout = 'panel')
     <style>
         /* ── Reset & tokens ──────────────────────────────────────────────── */
         *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+        [hidden] { display: none !important; }
 
         :root {
             --c-bg:        #F8FAFC;
@@ -776,8 +994,9 @@ function render_page(string $title, callable $content, string $layout = 'panel')
             font-size: 0.75rem;
             font-weight: 500;
         }
-        .badge-green { background: var(--c-badge-green); color: var(--c-success); }
-        .badge-gray  { background: var(--c-badge-gray);  color: var(--c-muted); }
+        .badge-green  { background: var(--c-badge-green); color: var(--c-success); }
+        .badge-gray   { background: var(--c-badge-gray);  color: var(--c-muted); }
+        .badge-orange { background: #FEF3C7; color: #92400E; }
 
         .empty-state {
             text-align: center;
@@ -868,6 +1087,103 @@ function render_page(string $title, callable $content, string $layout = 'panel')
         .alert-success { background: var(--c-success-bg); color: var(--c-success); }
 
         .text-muted { color: var(--c-muted); }
+
+        /* ── Path links ──────────────────────────────────────────────────── */
+        .path-link { text-decoration: none; display: inline-block; }
+        .path-link code { cursor: pointer; transition: background 0.15s, color 0.15s; }
+        .path-link:hover code { background: #dbeafe; color: var(--c-primary); }
+
+        /* ── Test button ─────────────────────────────────────────────────── */
+        .btn-test { background: #f0fdf4; color: #166534; border-color: #bbf7d0; }
+        .btn-test:hover { background: #dcfce7; }
+
+        /* ── Modal ───────────────────────────────────────────────────────── */
+        .modal-overlay {
+            position: fixed;
+            inset: 0;
+            background: rgba(0,0,0,.45);
+            display: grid;
+            place-items: center;
+            z-index: 100;
+            padding: 1rem;
+        }
+        .modal {
+            background: var(--c-surface);
+            border-radius: var(--radius);
+            box-shadow: var(--shadow-md);
+            width: 100%;
+            max-width: 32rem;
+            max-height: 85vh;
+            display: flex;
+            flex-direction: column;
+            overflow: hidden;
+        }
+        .modal-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 1rem 1.25rem;
+            border-bottom: 1px solid var(--c-border);
+            flex-shrink: 0;
+        }
+        .modal-header h3 { font-size: 1rem; margin: 0; }
+        .modal-close {
+            background: none;
+            border: none;
+            font-size: 1.375rem;
+            cursor: pointer;
+            color: var(--c-muted);
+            line-height: 1;
+            padding: 0.25rem 0.5rem;
+            border-radius: 0.25rem;
+        }
+        .modal-close:hover { background: var(--c-bg); color: var(--c-text); }
+        .modal-body { padding: 1.25rem; overflow-y: auto; flex: 1; }
+        .modal-footer {
+            padding: 0.875rem 1.25rem;
+            border-top: 1px solid var(--c-border);
+            display: flex;
+            justify-content: flex-end;
+            gap: 0.5rem;
+            flex-shrink: 0;
+        }
+        .modal-loading { text-align: center; color: var(--c-muted); padding: 2rem; }
+
+        /* ── Redirect trace steps ─────────────────────────────────────────── */
+        .steps { display: flex; flex-direction: column; gap: 0.625rem; }
+        .step {
+            display: flex;
+            align-items: flex-start;
+            gap: 0.75rem;
+            padding: 0.75rem 1rem;
+            border-radius: var(--radius);
+            font-size: 0.875rem;
+        }
+        .step-ok   { background: #f0fdf4; border: 1px solid #bbf7d0; }
+        .step-fail { background: #fef2f2; border: 1px solid #fecaca; }
+        .step-num {
+            font-size: 0.6875rem;
+            font-weight: 700;
+            min-width: 1.375rem;
+            height: 1.375rem;
+            border-radius: 50%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            flex-shrink: 0;
+            margin-top: 0.0625rem;
+        }
+        .step-ok   .step-num { background: #bbf7d0; color: #166534; }
+        .step-fail .step-num { background: #fecaca; color: var(--c-danger); }
+        .step-icon { font-weight: 700; flex-shrink: 0; margin-top: 0.125rem; }
+        .step-ok   .step-icon { color: var(--c-success); }
+        .step-fail .step-icon { color: var(--c-danger); }
+        .step-content { flex: 1; min-width: 0; }
+        .step-label { font-weight: 600; margin-bottom: 0.125rem; }
+        .step-ok   .step-label { color: #166534; }
+        .step-fail .step-label { color: #991b1b; }
+        .step-value { color: var(--c-muted); word-break: break-all; font-size: 0.8125rem; }
+        .step-note { font-size: 0.8125rem; color: var(--c-muted); text-align: center; margin-top: 0.375rem; font-style: italic; }
     </style>
 </head>
 <body>

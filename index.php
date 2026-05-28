@@ -12,19 +12,20 @@ define('APP_ROOT', __DIR__);
 define('DATA_DIR',  APP_ROOT . '/_app_data_');
 define('ENV_FILE',  DATA_DIR . '/.env');
 
-// ─── Read PANEL_PATH from .env ────────────────────────────────────────────────
-// (inline reader — no dependency on the panel's env_get() helper)
-$_panelSlug = 'connection'; // default fallback
+// ─── Read .env (inline — no dependency on the panel's env_get() helper) ───────
+$_env = [];
 if (file_exists(ENV_FILE)) {
     foreach (file(ENV_FILE, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) as $_envLine) {
-        if (str_starts_with(trim($_envLine), 'PANEL_PATH=')) {
-            $_panelSlug = trim(explode('=', $_envLine, 2)[1] ?? 'connection');
-            break;
+        $_envLine = trim($_envLine);
+        if ($_envLine === '' || str_starts_with($_envLine, '#') || !str_contains($_envLine, '=')) {
+            continue;
         }
+        [$_envKey, $_envVal] = explode('=', $_envLine, 2);
+        $_env[trim($_envKey)] = trim($_envVal);
     }
 }
-define('PANEL_PATH', '/' . ltrim($_panelSlug, '/'));
-unset($_panelSlug, $_envLine);
+define('PANEL_PATH', '/' . ltrim($_env['PANEL_PATH'] ?? 'connection', '/'));
+unset($_envLine, $_envKey, $_envVal);
 
 // ─── Panel dispatch ───────────────────────────────────────────────────────────
 $_reqPath = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH) ?: '/';
@@ -37,9 +38,10 @@ unset($_reqPath);
 // ─── Redirect router ─────────────────────────────────────────────────────────
 require DATA_DIR . '/router.php';
 
-$config  = require DATA_DIR . '/config.php';
-$rules   = require DATA_DIR . '/redirects.php';
-$rules   = $rules['rules'] ?? [];
+$_redirectsFile = DATA_DIR . '/redirects.php';
+$rules = file_exists($_redirectsFile) ? (require $_redirectsFile) : [];
+$rules = is_array($rules) ? ($rules['rules'] ?? []) : [];
+unset($_redirectsFile);
 
 $path        = router_get_path();
 $queryString = $_SERVER['QUERY_STRING'] ?? '';
@@ -52,13 +54,15 @@ if ($rule !== null) {
         (bool) ($rule['pass_params'] ?? false),
         $queryString
     );
-    header('Location: ' . $destination, true, 301);
+    $code = (int) ($rule['code'] ?? 301);
+    header('Location: ' . $destination, true, $code);
     exit;
 }
 
-// ─── No rule matched — redirect to new domain ─────────────────────────────────
-$fallbackUrl  = rtrim((string) ($config['fallback_url'] ?? 'https://example.com'), '/');
-$fallbackCode = (int) ($config['fallback_code'] ?? 301);
+// ─── No rule matched — redirect to fallback domain ────────────────────────────
+$fallbackUrl  = rtrim($_env['FALLBACK_URL'] ?? 'https://example.com', '/');
+$fallbackCode = in_array((int) ($_env['FALLBACK_CODE'] ?? 301), [301, 302]) ? (int) $_env['FALLBACK_CODE'] : 301;
+unset($_env);
 
 $fallbackDestination = $queryString !== ''
     ? $fallbackUrl . '?' . $queryString

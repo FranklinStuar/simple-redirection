@@ -18,9 +18,8 @@ Panel de administración de redirecciones 301 para la transición del dominio an
 │   ├── auth.php             ← Login, sesión, CSRF, rate limiting
 │   ├── router.php           ← Lógica de matching de URLs
 │   ├── rules.php            ← CRUD + validación de reglas
-│   ├── config.php           ← Fallback URL y código HTTP (sin contraseña)
-│   ├── redirects.php        ← Reglas guardadas (auto-generado por el panel)
-│   ├── .env                 ← ⚠️ Secretos — NO subir al repositorio
+│   ├── redirects.php        ← Reglas guardadas (auto-generado, en .gitignore)
+│   ├── .env                 ← ⚠️ Secretos y configuración — NO subir al repositorio
 │   └── .env.example         ← Template del .env (sí se puede commitear)
 ├── .docker/                 ← Archivos de soporte para desarrollo local
 │   ├── htaccess-dev         ← .htaccess adaptado para Docker (sin expose_php)
@@ -103,6 +102,12 @@ PASSWORD_HASH=
 # Segmento de URL del panel de administración (sin barra inicial).
 # Cambiar por algo difícil de adivinar en producción.
 PANEL_PATH=connection
+
+# URL de fallback: a donde se envían las visitas que no coinciden con ninguna regla.
+FALLBACK_URL=https://tudominio.com
+
+# Código HTTP del fallback: 301 (permanente) o 302 (temporal).
+FALLBACK_CODE=301
 ```
 
 **Ejemplo local** (`PANEL_PATH=connecting`):
@@ -110,6 +115,8 @@ PANEL_PATH=connection
 ```dotenv
 PASSWORD_HASH=$2y$10$...hash...
 PANEL_PATH=connecting
+FALLBACK_URL=https://midominio.com
+FALLBACK_CODE=301
 ```
 
 El panel quedará en `http://localhost:8088/connecting`.
@@ -119,11 +126,11 @@ El panel quedará en `http://localhost:8088/connecting`.
 ```dotenv
 PASSWORD_HASH=$2y$10$...hash...
 PANEL_PATH=admin-k7x2q
+FALLBACK_URL=https://nuevodomain.com
+FALLBACK_CODE=301
 ```
 
 El panel quedará en `https://residential.miweb.com/admin-k7x2q`.
-
-> `config.php` ya **no contiene** la contraseña. Solo guarda `fallback_url` y `fallback_code`.
 
 ---
 
@@ -152,11 +159,13 @@ Todas las URLs del panel usan el valor de `PANEL_PATH`. Con `PANEL_PATH=connecti
 
 ### 1. Crear `_app_data_/.env` en el servidor
 
-En cPanel → File Manager (o via SSH), crea el archivo `_app_data_/.env` con el contenido:
+En cPanel → File Manager (o via SSH), copia `.env.example` como `.env` y rellena los valores:
 
 ```dotenv
 PASSWORD_HASH=
 PANEL_PATH=tu-ruta-secreta
+FALLBACK_URL=https://nuevodomain.com
+FALLBACK_CODE=301
 ```
 
 Deja `PASSWORD_HASH` vacío para crearlo desde el navegador en el primer acceso.  
@@ -166,18 +175,9 @@ O genera el hash localmente y pégalo:
 docker run --rm php:8.3-cli php -r "echo password_hash('TU_CONTRASEÑA', PASSWORD_BCRYPT) . PHP_EOL;"
 ```
 
-### 2. Editar `_app_data_/config.php`
+> `config.php` y `redirects.php` están en `.gitignore` — se generan automáticamente en el servidor cuando sea necesario.
 
-Cambia la URL de fallback al home del nuevo dominio:
-
-```php
-return [
-    'fallback_url'  => 'https://nuevodomain.com', // ← CAMBIAR ESTO
-    'fallback_code' => 301,
-];
-```
-
-### 3. Verificar permisos de `_app_data_/`
+### 2. Verificar permisos de `_app_data_/`
 
 En cPanel → File Manager, el directorio `_app_data_/` debe tener permisos **755**.  
 Si PHP no puede escribir al guardar reglas o crear el `.env`, cambia a **775**.

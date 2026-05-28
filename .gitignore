@@ -1,10 +1,13 @@
 # ── Secretos ──────────────────────────────────────────────────────────────────
 _app_data_/.env
+_app_data_/config.php
 
 # ── Runtime / datos generados ─────────────────────────────────────────────────
 _app_data_/rate_limit.json
+_app_data_/redirects.php
 
 # ── Solo local ────────────────────────────────────────────────────────────────
 tests/
 docker-compose.yml
 .docker/
+.playwright-mcp/
