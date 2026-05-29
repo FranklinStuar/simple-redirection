@@ -1,5 +1,4 @@
 <?php
-declare(strict_types=1);
 
 // ─── Bootstrap ────────────────────────────────────────────────────────────────
 // Las constantes APP_ROOT / DATA_DIR / ENV_FILE / PANEL_PATH pueden venir
@@ -24,15 +23,24 @@ header('Referrer-Policy: strict-origin');
 header('X-Robots-Tag: noindex, nofollow');
 
 // ─── Route resolution ─────────────────────────────────────────────────────────
-$uri     = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH) ?: '/';
-$subPath = preg_replace('#^' . preg_quote(PANEL_PATH, '#') . '#', '', $uri) ?? '';
-$subPath = rtrim($subPath, '/') ?: '/';
-$method  = strtoupper($_SERVER['REQUEST_METHOD'] ?? 'GET');
+$uri     = parse_url(isset($_SERVER['REQUEST_URI']) ? $_SERVER['REQUEST_URI'] : '/', PHP_URL_PATH);
+if (!$uri) {
+    $uri = '/';
+}
+$subPath = preg_replace('#^' . preg_quote(PANEL_PATH, '#') . '#', '', $uri);
+if ($subPath === null) {
+    $subPath = '';
+}
+$subPath = rtrim($subPath, '/');
+if ($subPath === '') {
+    $subPath = '/';
+}
+$method  = strtoupper(isset($_SERVER['REQUEST_METHOD']) ? $_SERVER['REQUEST_METHOD'] : 'GET');
 
 // ─── Load config ─────────────────────────────────────────────────────────────
 $passwordHash = env_get('PASSWORD_HASH');
 $fallbackUrl  = env_get('FALLBACK_URL') ?: 'https://example.com';
-$fallbackCode = in_array((int) env_get('FALLBACK_CODE'), [301, 302]) ? (int) env_get('FALLBACK_CODE') : 301;
+$fallbackCode = in_array((int) env_get('FALLBACK_CODE'), array(301, 302)) ? (int) env_get('FALLBACK_CODE') : 301;
 
 // ─── Setup route (only when no password is configured) ────────────────────────
 if ($passwordHash === '' && $subPath !== '/setup') {
@@ -40,32 +48,41 @@ if ($passwordHash === '' && $subPath !== '/setup') {
 }
 
 // ─── Auth guard (skip for setup and login) ────────────────────────────────────
-$publicPaths = ['/', '/login', '/setup'];
+$publicPaths = array('/', '/login', '/setup');
 if ($passwordHash !== '' && !in_array($subPath, $publicPaths, true) && !auth_is_logged_in()) {
     panel_redirect(PANEL_PATH);
 }
 
 // ─── Dispatch ────────────────────────────────────────────────────────────────
-match (true) {
-    $subPath === '/setup'                        => route_setup($passwordHash),
-    $subPath === '/' && $method === 'POST'       => route_login($passwordHash),
-    $subPath === '/login' && $method === 'POST'  => route_login($passwordHash),
-    $subPath === '/logout'                       => route_logout(),
-    $subPath === '/add'   && $method === 'GET'   => route_add_form(),
-    $subPath === '/add'   && $method === 'POST'  => route_add_save(),
-    str_starts_with($subPath, '/edit/')          => route_edit($subPath, $method),
-    $subPath === '/delete' && $method === 'POST' => route_delete(),
-    $subPath === '/check'  && $method === 'GET'  => route_check_redirect(),
-    $subPath === '/settings' && $method === 'GET'  => route_settings_form($fallbackUrl, $fallbackCode),
-    $subPath === '/settings' && $method === 'POST' => route_settings_save(),
-    default                                      => route_dashboard(),
-};
+if ($subPath === '/setup') {
+    route_setup($passwordHash);
+} elseif (($subPath === '/' || $subPath === '/login') && $method === 'POST') {
+    route_login($passwordHash);
+} elseif ($subPath === '/logout') {
+    route_logout();
+} elseif ($subPath === '/add' && $method === 'GET') {
+    route_add_form();
+} elseif ($subPath === '/add' && $method === 'POST') {
+    route_add_save();
+} elseif (strpos($subPath, '/edit/') === 0) {
+    route_edit($subPath, $method);
+} elseif ($subPath === '/delete' && $method === 'POST') {
+    route_delete();
+} elseif ($subPath === '/check' && $method === 'GET') {
+    route_check_redirect();
+} elseif ($subPath === '/settings' && $method === 'GET') {
+    route_settings_form($fallbackUrl, $fallbackCode);
+} elseif ($subPath === '/settings' && $method === 'POST') {
+    route_settings_save();
+} else {
+    route_dashboard();
+}
 
 // ═════════════════════════════════════════════════════════════════════════════
 // ROUTE HANDLERS
 // ═════════════════════════════════════════════════════════════════════════════
 
-function route_setup(string $existingHash): void
+function route_setup($existingHash)
 {
     if ($existingHash !== '') {
         // Already configured — nothing to do here
@@ -73,9 +90,9 @@ function route_setup(string $existingHash): void
     }
 
     $error = '';
-    if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-        $pw  = $_POST['password']  ?? '';
-        $pw2 = $_POST['password2'] ?? '';
+    if (isset($_SERVER['REQUEST_METHOD']) && $_SERVER['REQUEST_METHOD'] === 'POST') {
+        $pw  = isset($_POST['password'])  ? $_POST['password']  : '';
+        $pw2 = isset($_POST['password2']) ? $_POST['password2'] : '';
         if (strlen($pw) < 10) {
             $error = 'Password must be at least 10 characters.';
         } elseif ($pw !== $pw2) {
@@ -86,7 +103,7 @@ function route_setup(string $existingHash): void
             session_regenerate_id(true);
             $_SESSION['logged_in']     = true;
             $_SESSION['last_activity'] = time();
-            $_SESSION['csrf_token']    = bin2hex(random_bytes(32));
+            $_SESSION['csrf_token']    = bin2hex(openssl_random_pseudo_bytes(32));
             panel_redirect(PANEL_PATH);
         }
     }
@@ -111,12 +128,12 @@ function route_setup(string $existingHash): void
                 <button type="submit" class="btn btn-primary btn-full">Set Password & Enter</button>
             </form>
         </div>
-    <?php }, layout: 'auth');
+    <?php }, 'auth');
 }
 
-function route_login(string $hash): void
+function route_login($hash)
 {
-    $password = $_POST['password'] ?? '';
+    $password = isset($_POST['password']) ? $_POST['password'] : '';
     if (auth_login($password, $hash, RATE_LIMIT_FILE)) {
         panel_redirect(PANEL_PATH);
     }
@@ -140,16 +157,16 @@ function route_login(string $hash): void
                 <button type="submit" class="btn btn-primary btn-full">Sign In</button>
             </form>
         </div>
-    <?php }, layout: 'auth');
+    <?php }, 'auth');
 }
 
-function route_logout(): void
+function route_logout()
 {
     auth_logout();
     panel_redirect(PANEL_PATH);
 }
 
-function route_dashboard(): void
+function route_dashboard()
 {
     auth_start_session();
     if (!auth_is_logged_in()) {
@@ -159,7 +176,7 @@ function route_dashboard(): void
 
     $rules   = rules_load(REDIRECTS_FILE);
     $scheme  = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'https' : 'http';
-    $baseUrl = $scheme . '://' . ($_SERVER['HTTP_HOST'] ?? 'localhost');
+    $baseUrl = $scheme . '://' . (isset($_SERVER['HTTP_HOST']) ? $_SERVER['HTTP_HOST'] : 'localhost');
 
     render_page('Rules', function () use ($rules, $baseUrl) { ?>
         <div class="page-header">
@@ -206,16 +223,16 @@ function route_dashboard(): void
                                     </a>
                                 </td>
                                 <td class="col-center">
-                                    <?php $rCode = (int) ($rule['code'] ?? 301); ?>
+                                    <?php $rCode = (int) (isset($rule['code']) ? $rule['code'] : 301); ?>
                                     <span class="badge <?= $rCode === 302 ? 'badge-orange' : 'badge-gray' ?>"><?= $rCode ?></span>
                                 </td>
                                 <td class="col-center">
                                     <?= $rule['pass_params'] ? '<span class="badge badge-green">Yes</span>' : '<span class="badge badge-gray">No</span>' ?>
                                 </td>
-                                <td class="col-note text-muted"><?= he($rule['note'] ?? '') ?></td>
+                                <td class="col-note text-muted"><?= he(isset($rule['note']) ? $rule['note'] : '') ?></td>
                                 <td class="col-actions">
                                     <button class="btn btn-sm btn-test"
-                                            onclick="openTestModal(<?= he(json_encode(array_values((array) $rule['from']))) ?>, '<?= PANEL_PATH ?>')">
+                                            onclick="openTestModal(<?= he(json_encode(array_values((array) (isset($rule['from']) ? $rule['from'] : array())))) ?>, '<?= PANEL_PATH ?>')">
                                         Test
                                     </button>
                                     <a href="<?= PANEL_PATH ?>/edit/<?= he($rule['id']) ?>" class="btn btn-sm">Edit</a>
@@ -329,7 +346,7 @@ function route_dashboard(): void
     <?php });
 }
 
-function route_add_form(string $error = '', array $old = []): void
+function route_add_form($error = '', $old = array())
 {
     render_page('Add Rule', function () use ($error, $old) { ?>
         <div class="page-header">
@@ -355,20 +372,20 @@ function route_add_form(string $error = '', array $old = []): void
     <?php });
 }
 
-function route_add_save(): void
+function route_add_save()
 {
-    if (!auth_verify_csrf($_POST['csrf_token'] ?? '')) {
+    if (!auth_verify_csrf(isset($_POST['csrf_token']) ? $_POST['csrf_token'] : '')) {
         panel_redirect(PANEL_PATH);
     }
 
-    $froms = parse_paths_textarea($_POST['from'] ?? '');
-    $rule  = [
+    $froms = parse_paths_textarea(isset($_POST['from']) ? $_POST['from'] : '');
+    $rule  = array(
         'from'        => $froms,
-        'to'          => trim($_POST['to'] ?? ''),
-        'code'        => (int) ($_POST['code'] ?? 301),
+        'to'          => trim(isset($_POST['to']) ? $_POST['to'] : ''),
+        'code'        => (int) (isset($_POST['code']) ? $_POST['code'] : 301),
         'pass_params' => isset($_POST['pass_params']),
-        'note'        => $_POST['note'] ?? '',
-    ];
+        'note'        => isset($_POST['note']) ? $_POST['note'] : '',
+    );
 
     if ($selfErr = self_redirect_error($froms, $rule['to'])) {
         route_add_form($selfErr, $rule);
@@ -385,28 +402,31 @@ function route_add_save(): void
     }
 }
 
-function route_edit(string $subPath, string $method): void
+function route_edit($subPath, $method)
 {
     $id    = basename($subPath);
     $rules = rules_load(REDIRECTS_FILE);
-    $rule  = array_values(array_filter($rules, fn ($r) => ($r['id'] ?? '') === $id))[0] ?? null;
+    $filtered = array_values(array_filter($rules, function ($r) use ($id) {
+        return (isset($r['id']) ? $r['id'] : '') === $id;
+    }));
+    $rule = isset($filtered[0]) ? $filtered[0] : null;
 
     if ($rule === null) {
         panel_redirect(PANEL_PATH);
     }
 
     if ($method === 'POST') {
-        if (!auth_verify_csrf($_POST['csrf_token'] ?? '')) {
+        if (!auth_verify_csrf(isset($_POST['csrf_token']) ? $_POST['csrf_token'] : '')) {
             panel_redirect(PANEL_PATH);
         }
 
-        $updates = [
-            'from'        => parse_paths_textarea($_POST['from'] ?? ''),
-            'to'          => trim($_POST['to'] ?? ''),
-            'code'        => (int) ($_POST['code'] ?? 301),
+        $updates = array(
+            'from'        => parse_paths_textarea(isset($_POST['from']) ? $_POST['from'] : ''),
+            'to'          => trim(isset($_POST['to']) ? $_POST['to'] : ''),
+            'code'        => (int) (isset($_POST['code']) ? $_POST['code'] : 301),
             'pass_params' => isset($_POST['pass_params']),
-            'note'        => $_POST['note'] ?? '',
-        ];
+            'note'        => isset($_POST['note']) ? $_POST['note'] : '',
+        );
 
         if ($selfErr = self_redirect_error($updates['from'], $updates['to'])) {
             render_edit_form($id, array_merge($rule, $updates), $selfErr);
@@ -426,7 +446,7 @@ function route_edit(string $subPath, string $method): void
     render_edit_form($id, $rule);
 }
 
-function render_edit_form(string $id, array $rule, string $error = ''): void
+function render_edit_form($id, $rule, $error = '')
 {
     render_page('Edit Rule', function () use ($id, $rule, $error) { ?>
         <div class="page-header">
@@ -452,61 +472,62 @@ function render_edit_form(string $id, array $rule, string $error = ''): void
     <?php });
 }
 
-function route_delete(): void
+function route_delete()
 {
-    if (!auth_verify_csrf($_POST['csrf_token'] ?? '')) {
+    if (!auth_verify_csrf(isset($_POST['csrf_token']) ? $_POST['csrf_token'] : '')) {
         panel_redirect(PANEL_PATH);
     }
 
-    $id    = $_POST['id'] ?? '';
+    $id    = isset($_POST['id']) ? $_POST['id'] : '';
     $rules = rules_load(REDIRECTS_FILE);
     $rules = rules_delete($rules, $id);
     rules_save($rules, REDIRECTS_FILE);
     panel_redirect(PANEL_PATH);
 }
 
-function route_check_redirect(): never
+function route_check_redirect()
 {
     header('Content-Type: application/json');
 
     if (!auth_is_logged_in()) {
         http_response_code(403);
-        echo json_encode(['error' => 'Unauthorized']);
+        echo json_encode(array('error' => 'Unauthorized'));
         exit;
     }
 
-    $path = trim($_GET['path'] ?? '');
-    if ($path === '' || !str_starts_with($path, '/')) {
-        echo json_encode(['error' => 'Invalid path — must start with /']);
+    $path = trim(isset($_GET['path']) ? $_GET['path'] : '');
+    if ($path === '' || substr($path, 0, 1) !== '/') {
+        echo json_encode(array('error' => 'Invalid path — must start with /'));
         exit;
     }
 
     $rules = rules_load(REDIRECTS_FILE);
     $rule  = router_find_rule($path, $rules);
 
-    $steps   = [];
-    $steps[] = ['label' => 'Request path', 'value' => $path, 'ok' => true];
+    $steps   = array();
+    $steps[] = array('label' => 'Request path', 'value' => $path, 'ok' => true);
 
     if ($rule === null) {
         $fallbackUrl  = env_get('FALLBACK_URL') ?: 'https://example.com';
-        $fallbackCode = in_array((int) env_get('FALLBACK_CODE'), [301, 302]) ? (int) env_get('FALLBACK_CODE') : 301;
-        $steps[] = ['label' => 'No rule matched', 'value' => 'No redirect rule configured for this path', 'ok' => false];
-        $steps[] = ['label' => "HTTP {$fallbackCode} — fallback redirect", 'value' => $fallbackUrl, 'ok' => false];
-        echo json_encode(['steps' => $steps, 'ok' => false]);
+        $fallbackCode = in_array((int) env_get('FALLBACK_CODE'), array(301, 302)) ? (int) env_get('FALLBACK_CODE') : 301;
+        $steps[] = array('label' => 'No rule matched', 'value' => 'No redirect rule configured for this path', 'ok' => false);
+        $steps[] = array('label' => "HTTP {$fallbackCode} — fallback redirect", 'value' => $fallbackUrl, 'ok' => false);
+        echo json_encode(array('steps' => $steps, 'ok' => false));
         exit;
     }
 
-    $destination = router_build_url($rule['to'], (bool) ($rule['pass_params'] ?? false), '');
-    $note        = $rule['note'] !== '' ? "\"{$rule['note']}\"" : '(no note)';
-    $code        = (int) ($rule['code'] ?? 301);
-    $steps[] = ['label' => 'Rule matched', 'value' => $note, 'ok' => true];
-    $steps[] = ['label' => "HTTP {$code} redirect", 'value' => $destination, 'ok' => true];
+    $destination = router_build_url($rule['to'], (bool) (isset($rule['pass_params']) ? $rule['pass_params'] : false), '');
+    $noteVal     = isset($rule['note']) ? $rule['note'] : '';
+    $note        = $noteVal !== '' ? "\"{$noteVal}\"" : '(no note)';
+    $code        = (int) (isset($rule['code']) ? $rule['code'] : 301);
+    $steps[] = array('label' => 'Rule matched', 'value' => $note, 'ok' => true);
+    $steps[] = array('label' => "HTTP {$code} redirect", 'value' => $destination, 'ok' => true);
 
-    echo json_encode(['steps' => $steps, 'ok' => true, 'destination' => $destination]);
+    echo json_encode(array('steps' => $steps, 'ok' => true, 'destination' => $destination));
     exit;
 }
 
-function route_settings_form(string $fallbackUrl, int $fallbackCode, string $error = '', string $success = ''): void
+function route_settings_form($fallbackUrl, $fallbackCode, $error = '', $success = '')
 {
     render_page('Settings', function () use ($fallbackUrl, $fallbackCode, $error, $success) { ?>
         <div class="page-header">
@@ -565,38 +586,38 @@ function route_settings_form(string $fallbackUrl, int $fallbackCode, string $err
     <?php });
 }
 
-function route_settings_save(): void
+function route_settings_save()
 {
-    if (!auth_verify_csrf($_POST['csrf_token'] ?? '')) {
+    if (!auth_verify_csrf(isset($_POST['csrf_token']) ? $_POST['csrf_token'] : '')) {
         panel_redirect(PANEL_PATH);
     }
 
-    $action = $_POST['action'] ?? '';
+    $action = isset($_POST['action']) ? $_POST['action'] : '';
 
     if ($action === 'fallback') {
-        $url  = trim($_POST['fallback_url'] ?? '');
-        $code = (int) ($_POST['fallback_code'] ?? 301);
+        $url  = trim(isset($_POST['fallback_url']) ? $_POST['fallback_url'] : '');
+        $code = (int) (isset($_POST['fallback_code']) ? $_POST['fallback_code'] : 301);
 
         if (!filter_var($url, FILTER_VALIDATE_URL)) {
             route_settings_form(
                 env_get('FALLBACK_URL') ?: 'https://example.com',
-                in_array((int) env_get('FALLBACK_CODE'), [301, 302]) ? (int) env_get('FALLBACK_CODE') : 301,
+                in_array((int) env_get('FALLBACK_CODE'), array(301, 302)) ? (int) env_get('FALLBACK_CODE') : 301,
                 'Invalid URL.'
             );
             return;
         }
 
         config_set_fallback($url, $code);
-        route_settings_form($url, $code, success: 'Fallback URL updated.');
+        route_settings_form($url, $code, '', 'Fallback URL updated.');
         return;
     }
 
     if ($action === 'password') {
-        $current = $_POST['current_password'] ?? '';
-        $new     = $_POST['new_password']     ?? '';
-        $new2    = $_POST['new_password2']    ?? '';
+        $current = isset($_POST['current_password']) ? $_POST['current_password'] : '';
+        $new     = isset($_POST['new_password'])     ? $_POST['new_password']     : '';
+        $new2    = isset($_POST['new_password2'])    ? $_POST['new_password2']    : '';
         $curFallbackUrl  = env_get('FALLBACK_URL') ?: 'https://example.com';
-        $curFallbackCode = in_array((int) env_get('FALLBACK_CODE'), [301, 302]) ? (int) env_get('FALLBACK_CODE') : 301;
+        $curFallbackCode = in_array((int) env_get('FALLBACK_CODE'), array(301, 302)) ? (int) env_get('FALLBACK_CODE') : 301;
 
         if (!password_verify($current, env_get('PASSWORD_HASH'))) {
             route_settings_form($curFallbackUrl, $curFallbackCode, 'Current password is incorrect.');
@@ -612,7 +633,7 @@ function route_settings_save(): void
         }
 
         config_set_password(password_hash($new, PASSWORD_BCRYPT));
-        route_settings_form($curFallbackUrl, $curFallbackCode, success: 'Password updated successfully.');
+        route_settings_form($curFallbackUrl, $curFallbackCode, '', 'Password updated successfully.');
         return;
     }
 
@@ -623,7 +644,7 @@ function route_settings_save(): void
 // HELPERS
 // ═════════════════════════════════════════════════════════════════════════════
 
-function render_login_page(): void
+function render_login_page()
 {
     render_page('Login', function () { ?>
         <div class="auth-card">
@@ -638,11 +659,11 @@ function render_login_page(): void
                 <button type="submit" class="btn btn-primary btn-full">Sign In</button>
             </form>
         </div>
-    <?php }, layout: 'auth');
+    <?php }, 'auth');
 }
 
 /** Parse a textarea (one path per line) into a clean array of paths. */
-function parse_paths_textarea(string $raw): array
+function parse_paths_textarea($raw)
 {
     $lines = explode("\n", str_replace("\r", '', $raw));
     return array_values(array_filter(array_map('trim', $lines)));
@@ -652,13 +673,13 @@ function parse_paths_textarea(string $raw): array
  * Return an error message if any source path resolves to the same URL as the destination.
  * Returns empty string when there is no conflict.
  */
-function self_redirect_error(array $froms, string $to): string
+function self_redirect_error($froms, $to)
 {
     if ($to === '') {
         return '';
     }
     $scheme  = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'https' : 'http';
-    $baseUrl = $scheme . '://' . ($_SERVER['HTTP_HOST'] ?? 'localhost');
+    $baseUrl = $scheme . '://' . (isset($_SERVER['HTTP_HOST']) ? $_SERVER['HTTP_HOST'] : 'localhost');
     $toNorm  = rtrim($to, '/');
 
     foreach ($froms as $from) {
@@ -671,11 +692,11 @@ function self_redirect_error(array $froms, string $to): string
 }
 
 /** Render the shared rule form fields. */
-function render_rule_fields(array $rule): string
+function render_rule_fields($rule)
 {
-    $scheme  = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'https' : 'http';
-    $baseUrl = rtrim($scheme . '://' . ($_SERVER['HTTP_HOST'] ?? 'localhost'), '/');
-    $fromText = implode("\n", (array) ($rule['from'] ?? []));
+    $scheme   = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'https' : 'http';
+    $baseUrl  = rtrim($scheme . '://' . (isset($_SERVER['HTTP_HOST']) ? $_SERVER['HTTP_HOST'] : 'localhost'), '/');
+    $fromText = implode("\n", (array) (isset($rule['from']) ? $rule['from'] : array()));
     ob_start(); ?>
     <div id="client-self-redirect-err" class="alert alert-error" hidden></div>
     <div class="field">
@@ -686,14 +707,14 @@ function render_rule_fields(array $rule): string
     </div>
     <div class="field">
         <label for="to">Destination URL <span class="req">*</span></label>
-        <input type="url" id="to" name="to" value="<?= he($rule['to'] ?? '') ?>"
+        <input type="url" id="to" name="to" value="<?= he(isset($rule['to']) ? $rule['to'] : '') ?>"
                placeholder="https://newdomain.com/new-page" required>
     </div>
     <div class="field">
         <label for="code">HTTP Code</label>
         <select id="code" name="code">
-            <option value="301" <?= (int) ($rule['code'] ?? 301) === 301 ? 'selected' : '' ?>>301 — Permanent (cached by browsers)</option>
-            <option value="302" <?= (int) ($rule['code'] ?? 301) === 302 ? 'selected' : '' ?>>302 — Temporary (not cached)</option>
+            <option value="301" <?= (int) (isset($rule['code']) ? $rule['code'] : 301) === 301 ? 'selected' : '' ?>>301 — Permanent (cached by browsers)</option>
+            <option value="302" <?= (int) (isset($rule['code']) ? $rule['code'] : 301) === 302 ? 'selected' : '' ?>>302 — Temporary (not cached)</option>
         </select>
         <span class="field-hint">Use 302 while testing. Switch to 301 only when the destination is final.</span>
     </div>
@@ -707,7 +728,7 @@ function render_rule_fields(array $rule): string
     </div>
     <div class="field">
         <label for="note">Note <span class="text-muted">(optional)</span></label>
-        <input type="text" id="note" name="note" value="<?= he($rule['note'] ?? '') ?>"
+        <input type="text" id="note" name="note" value="<?= he(isset($rule['note']) ? $rule['note'] : '') ?>"
                placeholder="e.g. Merged product pages into single landing" maxlength="200">
     </div>
     <script>
@@ -745,12 +766,12 @@ function render_rule_fields(array $rule): string
     return ob_get_clean();
 }
 
-function config_set_password(string $hash): void
+function config_set_password($hash)
 {
     env_set('PASSWORD_HASH', $hash);
 }
 
-function config_set_fallback(string $url, int $code): void
+function config_set_fallback($url, $code)
 {
     env_set('FALLBACK_URL', $url);
     env_set('FALLBACK_CODE', (string) $code);
@@ -762,17 +783,17 @@ function config_set_fallback(string $url, int $code): void
  * Read a value from _app_data_/.env (simple KEY=VALUE parser).
  * Returns empty string if the key doesn't exist or the file is missing.
  */
-function env_get(string $key): string
+function env_get($key)
 {
     if (!file_exists(ENV_FILE)) {
         return '';
     }
     foreach (file(ENV_FILE, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) as $line) {
         $line = trim($line);
-        if ($line === '' || str_starts_with($line, '#') || !str_contains($line, '=')) {
+        if ($line === '' || substr($line, 0, 1) === '#' || strpos($line, '=') === false) {
             continue;
         }
-        [$k, $v] = explode('=', $line, 2);
+        list($k, $v) = explode('=', $line, 2);
         if (trim($k) === $key) {
             return trim($v);
         }
@@ -783,15 +804,15 @@ function env_get(string $key): string
 /**
  * Write or update a KEY=VALUE pair in _app_data_/.env.
  */
-function env_set(string $key, string $value): void
+function env_set($key, $value)
 {
     $lines = file_exists(ENV_FILE)
         ? file(ENV_FILE, FILE_IGNORE_NEW_LINES)
-        : [];
+        : array();
 
     $found = false;
     foreach ($lines as &$line) {
-        if (str_starts_with(trim($line), $key . '=')) {
+        if (strpos(trim($line), $key . '=') === 0) {
             $line  = $key . '=' . $value;
             $found = true;
             break;
@@ -807,13 +828,13 @@ function env_set(string $key, string $value): void
 }
 
 /** HTML-escape shorthand. */
-function he(string $s): string
+function he($s)
 {
     return htmlspecialchars($s, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
 }
 
 /** Issue an internal redirect and exit. */
-function panel_redirect(string $path): never
+function panel_redirect($path)
 {
     header('Location: ' . $path, true, 303);
     exit;
@@ -823,7 +844,7 @@ function panel_redirect(string $path): never
 // LAYOUT RENDERER
 // ═════════════════════════════════════════════════════════════════════════════
 
-function render_page(string $title, callable $content, string $layout = 'panel'): never
+function render_page($title, $content, $layout = 'panel')
 {
     $isAuth = $layout === 'auth';
     ?>
@@ -1196,8 +1217,9 @@ function render_page(string $title, callable $content, string $layout = 'panel')
         <a href="<?= PANEL_PATH ?>" class="panel-logo">↩️ <span>Redirect</span>&nbsp;Manager</a>
         <nav class="panel-nav">
             <?php
-            $currentPath = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH);
-            $isSettings  = str_contains($currentPath ?? '', '/settings');
+            $reqUri      = isset($_SERVER['REQUEST_URI']) ? $_SERVER['REQUEST_URI'] : '/';
+            $currentPath = parse_url($reqUri, PHP_URL_PATH);
+            $isSettings  = ($currentPath !== null && $currentPath !== false) && strpos($currentPath, '/settings') !== false;
             ?>
             <a href="<?= PANEL_PATH ?>" class="<?= !$isSettings ? 'active' : '' ?>">Rules</a>
             <a href="<?= PANEL_PATH ?>/settings" class="<?= $isSettings ? 'active' : '' ?>">Settings</a>

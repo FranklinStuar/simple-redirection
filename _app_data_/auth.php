@@ -1,28 +1,22 @@
 <?php
-declare(strict_types=1);
 
-const AUTH_SESSION_LIFETIME = 1800;  // 30 minutes of inactivity
-const AUTH_MAX_ATTEMPTS     = 5;     // failed attempts before lockout
-const AUTH_LOCKOUT_DURATION = 900;   // 15 minutes lockout
+define('AUTH_SESSION_LIFETIME', 1800);  // 30 minutes of inactivity
+define('AUTH_MAX_ATTEMPTS',     5);     // failed attempts before lockout
+define('AUTH_LOCKOUT_DURATION', 900);   // 15 minutes lockout
 
 // ─── Session helpers ─────────────────────────────────────────────────────────
 
 /**
  * Start the session with secure cookie settings (idempotent).
  */
-function auth_start_session(): void
+function auth_start_session()
 {
     if (session_status() !== PHP_SESSION_NONE) {
         return;
     }
 
-    session_set_cookie_params([
-        'lifetime' => 0,
-        'path'     => '/',
-        'secure'   => !empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off',
-        'httponly' => true,
-        'samesite' => 'Strict',
-    ]);
+    $secure = !empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off';
+    session_set_cookie_params(0, '/', '', $secure, true);
 
     session_start();
 }
@@ -30,7 +24,7 @@ function auth_start_session(): void
 /**
  * Check whether the current request has an authenticated, non-expired session.
  */
-function auth_is_logged_in(): bool
+function auth_is_logged_in()
 {
     auth_start_session();
 
@@ -39,7 +33,8 @@ function auth_is_logged_in(): bool
     }
 
     // Expire by inactivity
-    if ((time() - (int) ($_SESSION['last_activity'] ?? 0)) > AUTH_SESSION_LIFETIME) {
+    $lastActivity = isset($_SESSION['last_activity']) ? (int) $_SESSION['last_activity'] : 0;
+    if ((time() - $lastActivity) > AUTH_SESSION_LIFETIME) {
         auth_logout();
         return false;
     }
@@ -57,7 +52,7 @@ function auth_is_logged_in(): bool
  * @param string $hash           bcrypt hash stored in config
  * @param string $rateLimitFile  Writable path to track failed attempts
  */
-function auth_login(string $password, string $hash, string $rateLimitFile): bool
+function auth_login($password, $hash, $rateLimitFile)
 {
     if (auth_is_rate_limited($rateLimitFile)) {
         return false;
@@ -66,9 +61,9 @@ function auth_login(string $password, string $hash, string $rateLimitFile): bool
     if (password_verify($password, $hash)) {
         auth_start_session();
         session_regenerate_id(true);
-        $_SESSION['logged_in']    = true;
+        $_SESSION['logged_in']     = true;
         $_SESSION['last_activity'] = time();
-        $_SESSION['csrf_token']   = bin2hex(random_bytes(32));
+        $_SESSION['csrf_token']    = bin2hex(openssl_random_pseudo_bytes(32));
         auth_clear_rate_limit($rateLimitFile);
         return true;
     }
@@ -80,10 +75,10 @@ function auth_login(string $password, string $hash, string $rateLimitFile): bool
 /**
  * Destroy the current session.
  */
-function auth_logout(): void
+function auth_logout()
 {
     auth_start_session();
-    $_SESSION = [];
+    $_SESSION = array();
     session_destroy();
 }
 
@@ -92,12 +87,12 @@ function auth_logout(): void
 /**
  * Get (or create) the CSRF token for the current session.
  */
-function auth_csrf_token(): string
+function auth_csrf_token()
 {
     auth_start_session();
 
     if (empty($_SESSION['csrf_token'])) {
-        $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
+        $_SESSION['csrf_token'] = bin2hex(openssl_random_pseudo_bytes(32));
     }
 
     return $_SESSION['csrf_token'];
@@ -106,10 +101,10 @@ function auth_csrf_token(): string
 /**
  * Verify a submitted CSRF token against the session token (timing-safe).
  */
-function auth_verify_csrf(string $token): bool
+function auth_verify_csrf($token)
 {
     auth_start_session();
-    $expected = $_SESSION['csrf_token'] ?? '';
+    $expected = isset($_SESSION['csrf_token']) ? $_SESSION['csrf_token'] : '';
 
     return $expected !== '' && hash_equals($expected, $token);
 }
@@ -120,15 +115,16 @@ function auth_verify_csrf(string $token): bool
  * Check whether the IP/session is currently locked out.
  * If the lockout window has passed, it resets automatically.
  */
-function auth_is_rate_limited(string $rateLimitFile): bool
+function auth_is_rate_limited($rateLimitFile)
 {
     if (!file_exists($rateLimitFile)) {
         return false;
     }
 
-    $data       = json_decode(file_get_contents($rateLimitFile), true) ?? [];
-    $lockedUntil = (int) ($data['locked_until'] ?? 0);
-    $attempts   = (int) ($data['attempts'] ?? 0);
+    $decoded    = json_decode(file_get_contents($rateLimitFile), true);
+    $data       = is_array($decoded) ? $decoded : array();
+    $lockedUntil = isset($data['locked_until']) ? (int) $data['locked_until'] : 0;
+    $attempts   = isset($data['attempts']) ? (int) $data['attempts'] : 0;
 
     // Lockout window expired — reset file
     if ($lockedUntil > 0 && $lockedUntil <= time()) {
@@ -142,23 +138,24 @@ function auth_is_rate_limited(string $rateLimitFile): bool
 /**
  * Increment the failed-attempt counter; trigger lockout when the limit is reached.
  */
-function auth_record_failed_attempt(string $rateLimitFile): void
+function auth_record_failed_attempt($rateLimitFile)
 {
-    $data = [];
+    $data = array();
     if (file_exists($rateLimitFile)) {
-        $data = json_decode(file_get_contents($rateLimitFile), true) ?? [];
+        $decoded = json_decode(file_get_contents($rateLimitFile), true);
+        $data = is_array($decoded) ? $decoded : array();
     }
 
-    $attempts    = (int) ($data['attempts'] ?? 0) + 1;
+    $attempts    = (isset($data['attempts']) ? (int) $data['attempts'] : 0) + 1;
     $lockedUntil = $attempts >= AUTH_MAX_ATTEMPTS ? time() + AUTH_LOCKOUT_DURATION : 0;
 
     file_put_contents(
         $rateLimitFile,
-        json_encode([
+        json_encode(array(
             'attempts'     => $attempts,
             'locked_until' => $lockedUntil,
             'last_attempt' => time(),
-        ]),
+        )),
         LOCK_EX
     );
 }
@@ -166,7 +163,7 @@ function auth_record_failed_attempt(string $rateLimitFile): void
 /**
  * Remove the rate-limit file (reset counter / end lockout).
  */
-function auth_clear_rate_limit(string $rateLimitFile): void
+function auth_clear_rate_limit($rateLimitFile)
 {
     if (file_exists($rateLimitFile)) {
         unlink($rateLimitFile);

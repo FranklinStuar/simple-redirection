@@ -1,22 +1,28 @@
 <?php
-declare(strict_types=1);
 
 /**
  * Find the first matching rule for the given request path.
  *
  * @param  string  $path   Decoded request path, e.g. "/old-page"
- * @param  array[] $rules  Array of rule arrays (each with "from" and "to" keys)
+ * @param  array   $rules  Array of rule arrays (each with "from" and "to" keys)
  * @return array|null      The matched rule, or null if none match
  */
-function router_find_rule(string $path, array $rules): ?array
+function router_find_rule($path, $rules)
 {
     // Normalize: remove trailing slash unless it is the root
-    $normalized = rtrim($path, '/') ?: '/';
+    $normalized = rtrim($path, '/');
+    if ($normalized === '') {
+        $normalized = '/';
+    }
 
     foreach ($rules as $rule) {
-        $sources = (array) ($rule['from'] ?? []);
+        $sources = (array) (isset($rule['from']) ? $rule['from'] : array());
         foreach ($sources as $from) {
-            if ((rtrim($from, '/') ?: '/') === $normalized) {
+            $fromNorm = rtrim($from, '/');
+            if ($fromNorm === '') {
+                $fromNorm = '/';
+            }
+            if ($fromNorm === $normalized) {
                 return $rule;
             }
         }
@@ -33,13 +39,13 @@ function router_find_rule(string $path, array $rules): ?array
  * @param  string $queryString Raw query string from the original request (without "?")
  * @return string              Final URL to redirect to
  */
-function router_build_url(string $to, bool $passParams, string $queryString): string
+function router_build_url($to, $passParams, $queryString)
 {
     if (!$passParams || $queryString === '') {
         return $to;
     }
 
-    $separator = str_contains($to, '?') ? '&' : '?';
+    $separator = strpos($to, '?') !== false ? '&' : '?';
 
     return $to . $separator . $queryString;
 }
@@ -50,10 +56,13 @@ function router_build_url(string $to, bool $passParams, string $queryString): st
  *
  * @return string
  */
-function router_get_path(): string
+function router_get_path()
 {
-    $uri  = $_SERVER['REQUEST_URI'] ?? '/';
-    $path = parse_url($uri, PHP_URL_PATH) ?: '/';
+    $uri  = isset($_SERVER['REQUEST_URI']) ? $_SERVER['REQUEST_URI'] : '/';
+    $path = parse_url($uri, PHP_URL_PATH);
+    if (!$path) {
+        $path = '/';
+    }
 
     return rawurldecode($path);
 }
